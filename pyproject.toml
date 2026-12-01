@@ -1,0 +1,19 @@
+[project]
+name = "azure-devops-testplan-utils"
+version = "0.1.0"
+description = "Reports on execution progress of active Azure DevOps test plans"
+readme = "README.md"
+authors = [
+    { name = "Rafael Guedes", email = "rafaelguedes@gmail.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "python-dotenv>=1.2.4",
+]
+
+[project.scripts]
+azure-devops-testplan-utils = "azure_devops_testplan_utils:main"
+
+[build-system]
+requires = ["uv_build>=0.12.7,<0.13.0"]
+build-backend = "uv_build"
