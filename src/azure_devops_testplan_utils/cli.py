@@ -12,7 +12,29 @@ from dotenv import load_dotenv
 from .report import AzureDevOpsClient, PlanReport, ReportError
 
 
-def write_report(reports: list[PlanReport], output_format: str, stream: TextIO) -> None:
+class ProgressDisplay:
+    def __init__(self, stream: TextIO) -> None:
+        self.stream = stream
+        self.width = 0
+
+    def update(self, message: str, current: int | None, total: int | None) -> None:
+        if total is not None and current is not None:
+            filled = 20 * current // total if total else 20
+            message = f"[{'#' * filled}{'-' * (20 - filled)}] {current}/{total} {message}"
+        padding = max(0, self.width - len(message))
+        self.stream.write(f"\r{message}{' ' * padding}")
+        self.stream.flush()
+        self.width = len(message)
+
+    def finish(self) -> None:
+        if self.width:
+            self.stream.write("\n")
+            self.stream.flush()
+
+
+def write_report(
+    reports: list[PlanReport], output_format: str, stream: TextIO, *, filtered: bool = False
+) -> None:
     if output_format == "json":
         json.dump([asdict(report) for report in reports], stream, ensure_ascii=False, indent=2)
         stream.write("\n")
@@ -25,7 +47,10 @@ def write_report(reports: list[PlanReport], output_format: str, stream: TextIO) 
             writer.writerow(row)
     else:
         if not reports:
-            stream.write("Nenhum plano de testes Active encontrado.\n")
+            if filtered:
+                stream.write("Nenhum plano de testes Active corresponde ao filtro.\n")
+            else:
+                stream.write("Nenhum plano de testes Active encontrado.\n")
             return
         rows = [
             [
@@ -67,24 +92,42 @@ def main() -> None:
     parser.add_argument("--format", choices=("table", "json", "csv"), default="table")
     parser.add_argument("--output", help="Arquivo de saida UTF-8; padrao: terminal.")
     parser.add_argument(
-        "--limit", type=int,
-        help="Quantidade de planos Active mais recentes, por data de criacao.",
+        "--contains", help="Filtra titulos que contem o texto, sem diferenciar maiusculas."
+    )
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--limit", type=int, nargs="?", const=3, default=3,
+        help="Quantidade de planos Active mais recentes (padrao: 3).",
+    )
+    selection.add_argument(
+        "--all", action="store_true", help="Consulta todos os planos Active na ordem da API.",
     )
     args = parser.parse_args()
     if args.limit is not None and args.limit <= 0:
         parser.error("--limit deve ser um inteiro positivo.")
+    if args.contains is not None and not args.contains.strip():
+        parser.error("--contains deve ser um texto nao vazio.")
     if not args.organization or not args.project:
         parser.error("Configure a organizacao e o projeto por argumentos ou ambiente.")
     pat = os.environ.get("AZURE_DEVOPS_PAT", "")
     if not pat.strip():
         parser.error("Configure AZURE_DEVOPS_PAT com um PAT de leitura de testes.")
 
+    display = ProgressDisplay(sys.stderr) if sys.stderr.isatty() else None
     try:
-        reports = AzureDevOpsClient(args.organization, args.project, pat).reports(limit=args.limit)
+        try:
+            reports = AzureDevOpsClient(args.organization, args.project, pat).reports(
+                limit=None if args.all else args.limit,
+                contains=args.contains,
+                progress=display.update if display else None,
+            )
+        finally:
+            if display:
+                display.finish()
         if args.output:
             with open(args.output, "w", encoding="utf-8", newline="") as stream:
-                write_report(reports, args.format, stream)
+                write_report(reports, args.format, stream, filtered=args.contains is not None)
         else:
-            write_report(reports, args.format, sys.stdout)
+            write_report(reports, args.format, sys.stdout, filtered=args.contains is not None)
     except (ReportError, OSError) as exc:
         parser.exit(1, f"Erro: {exc}\n")

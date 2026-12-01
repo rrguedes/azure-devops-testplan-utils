@@ -12,7 +12,7 @@ dependencies = [
 ]
 
 [project.scripts]
-azure-devops-testplan-utils = "azure_devops_testplan_utils:main"
+dev = "azure_devops_testplan_utils:main"
 
 [build-system]
 requires = ["uv_build>=0.12.7,<0.13.0"]

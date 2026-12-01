@@ -8,8 +8,9 @@ e usa `python-dotenv` para carregar a configuracao local.
 
 Crie um Personal Access Token (PAT) com escopo **Test Management (Read)**
 (`vso.test`). O usuario do token precisa ter acesso ao projeto e aos planos.
-Para usar `--limit`, inclua tambem **Work Items (Read)** (`vso.work`), necessario
-para consultar a data de criacao dos planos.
+Para selecionar os planos mais recentes (inclusive no comportamento padrao),
+inclua tambem **Work Items (Read)** (`vso.work`), necessario para consultar a
+data de criacao dos planos.
 Nunca salve o token no codigo, em arquivos versionados ou nos argumentos do comando.
 
 Crie um arquivo `.env` no diretorio de onde executar o comando (normalmente
@@ -27,18 +28,56 @@ ja definidas no ambiente tem prioridade sobre o `.env`; `--organization` e
 contem credenciais em texto simples: nao compartilhe nem versione esse arquivo.
 Sem `.env`, a configuracao por ambiente continua funcionando.
 
-Execute no PowerShell:
+### Instalar e chamar diretamente no Windows
+
+O UV nao e obrigatorio. Para instalar o comando isoladamente e disponibiliza-lo
+no `PATH` do Windows, use o `pipx` (que requer Python 3.11 ou superior). Se
+`python --version` nao funcionar, instale o Python, por exemplo com WinGet:
 
 ```powershell
-uv run azure-devops-testplan-utils
-uv run azure-devops-testplan-utils --format json
-uv run azure-devops-testplan-utils --format csv --output .\planos.csv
-uv run azure-devops-testplan-utils --format json --output .\planos.json
-uv run azure-devops-testplan-utils --limit 5
-uv run azure-devops-testplan-utils --limit 5 --format csv --output .\planos.csv
+winget install --exact --id Python.Python.3.13
 ```
 
-`--limit N` retorna ate N planos **Active**, ordenados pela data de criacao em
+Abra um novo PowerShell e confirme que `python --version` mostra Python 3.11
+ou superior. Entao instale o `pipx`:
+
+```powershell
+python -m pip install --user pipx
+python -m pipx ensurepath
+```
+
+Reabra o PowerShell, navegue ate a pasta do projeto e instale:
+
+```powershell
+pipx install --backend pip .
+```
+
+Depois disso, chame o programa diretamente, sem `uv run`:
+
+```powershell
+dev
+dev --format json
+dev --format csv --output .\planos.csv
+dev --format json --output .\planos.json
+dev --limit 5
+dev --contains Geofence --limit 5
+dev --limit 5 --format csv --output .\planos.csv
+dev --all
+```
+
+Se o projeto ja estava instalado com `pipx`, atualize a instalacao a partir da
+pasta do projeto para registrar o novo comando:
+
+```powershell
+pipx install --force --backend pip .
+```
+
+Execute a partir da pasta que contem o `.env`, pois a configuracao e carregada
+do diretorio atual. Se o comando nao for encontrado, confira se o diretorio
+de scripts do `pipx` esta no `PATH` e abra um novo terminal.
+
+Por padrao, o comando retorna ate 3 planos **Active** mais recentes. `--limit N`
+define outra quantidade; `--limit` sem valor tambem usa 3. Os planos sao ordenados pela data de criacao em
 ordem decrescente (mais novos primeiro), em qualquer formato de saida. N deve
 ser um inteiro positivo; se houver menos planos, retorna todos os disponiveis.
 A data usada e `System.CreatedDate` do work item, nao a data de inicio,
@@ -47,14 +86,28 @@ primeiro. Todas as paginas de planos sao consideradas; somente os selecionados
 tem seus pontos de teste consultados. Datas ausentes ou invalidas geram erro,
 sem retornar uma selecao possivelmente incorreta.
 
-Sem `--limit`, todos os planos Active continuam sendo retornados na ordem da API,
-sem consultar work items nem exigir o escopo adicional.
+Use `--all` para retornar todos os planos Active na ordem da API, sem consultar
+work items nem exigir o escopo adicional. `--all` e `--limit` nao podem ser
+usados juntos.
+
+`--contains TEXTO` filtra pelo titulo, sem diferenciar maiusculas de minusculas.
+O texto pode aparecer em qualquer posicao, inclusive no inicio. O filtro e
+aplicado antes do limite: `--contains Geofence --limit 5` retorna ate cinco
+planos correspondentes mais recentes. Para texto com espacos, use aspas, por
+exemplo `--contains "teste de regressao"`. O filtro tambem funciona com `--all`.
+
+O progresso aparece no terminal de erro: mostra a busca das paginas de planos,
+das datas e dos pontos, com uma barra quando o total e conhecido. A barra dos
+pontos conta planos concluidos, nao o tempo restante. Quando o terminal de erro
+esta redirecionado, o progresso nao e exibido; JSON e CSV nao sao alterados.
 
 Informe somente o nome da organizacao, nao sua URL. Organizacao e projeto
 tambem podem ser fornecidos por `--organization` e `--project`.
 
-Sem `uv`, instale com `python -m pip install .` e execute
-`python -m azure_devops_testplan_utils` com as mesmas opcoes.
+Para desenvolvimento, ainda e possivel usar `uv run` sem instalar o comando.
+Como alternativa ao `pipx`, `python -m pip install .` instala o pacote no ambiente
+Python atual; o comando de console fica disponivel nesse ambiente e tambem pode
+ser executado como `python -m azure_devops_testplan_utils`.
 
 ## Depuracao no VS Code
 

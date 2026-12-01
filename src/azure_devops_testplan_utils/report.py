@@ -3,13 +3,16 @@
 import base64
 import json
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from email.message import Message
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+Progress = Callable[[str, int | None, int | None], None]
 
 
 class ReportError(Exception):
@@ -82,11 +85,16 @@ class AzureDevOpsClient:
         self._opener = build_opener(_NoRedirect())
 
     def _pages(
-        self, path: str, parameters: dict[str, str], *, area: str = "testplan"
+        self, path: str, parameters: dict[str, str], *, area: str = "testplan",
+        on_page: Callable[[int], None] | None = None,
     ) -> Iterator[dict[str, object]]:
         query = {"api-version": "7.1", **parameters}
         seen_tokens: set[str] = set()
+        page = 0
         while True:
+            page += 1
+            if on_page:
+                on_page(page)
             request = Request(
                 f"{self._api_url}/{area}/{path}?{urlencode(query)}",
                 headers={
@@ -105,7 +113,7 @@ class AzureDevOpsClient:
                     401: "Verifique o PAT e sua validade.",
                     403: (
                         "Verifique o escopo Test Management (Read), "
-                        "Work Items (Read) ao usar --limit, e as permissoes."
+                        "Work Items (Read) ao selecionar planos recentes, e as permissoes."
                     ),
                     404: "Verifique a organizacao e o projeto.",
                     429: "Limite da API atingido; tente novamente mais tarde.",
@@ -133,13 +141,16 @@ class AzureDevOpsClient:
             query["continuationToken"] = token
 
     def _latest_plans(
-        self, plans: list[dict[str, object]], limit: int
+        self, plans: list[dict[str, object]], limit: int,
+        progress: Progress | None = None,
     ) -> list[dict[str, object]]:
         by_id = {_id(plan.get("id"), "plan.id"): plan for plan in plans}
         ids = list(by_id)
         created_dates: dict[int, datetime] = {}
         for offset in range(0, len(ids), 200):
             batch = ids[offset:offset + 200]
+            if progress:
+                progress("Consultando datas dos planos", offset, len(ids))
             items = self._pages(
                 "workitems",
                 {
@@ -164,24 +175,43 @@ class AzureDevOpsClient:
                 created_dates[item_id] = created
             if any(plan_id not in created_dates for plan_id in batch):
                 raise ReportError("A API nao retornou a data de criacao de todos os planos.")
+            if progress:
+                progress("Consultando datas dos planos", offset + len(batch), len(ids))
         ordered_ids = sorted(ids, key=lambda plan_id: (created_dates[plan_id], plan_id), reverse=True)
         return [by_id[plan_id] for plan_id in ordered_ids[:limit]]
 
-    def reports(self, limit: int | None = None) -> list[PlanReport]:
+    def reports(
+        self, limit: int | None = None, *, contains: str | None = None,
+        progress: Progress | None = None,
+    ) -> list[PlanReport]:
         if limit is not None and (
             isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0
         ):
             raise ReportError("O limite de planos deve ser um inteiro positivo.")
+        if contains is not None and (not isinstance(contains, str) or not contains.strip()):
+            raise ReportError("O filtro de titulo deve ser um texto nao vazio.")
         reports: list[PlanReport] = []
         plans: Iterator[dict[str, object]] = (
             plan
             for plan in self._pages(
-                "plans", {"filterActivePlans": "true", "includePlanDetails": "true"}
+                "plans", {"filterActivePlans": "true", "includePlanDetails": "true"},
+                on_page=(
+                    lambda page: progress(f"Consultando planos (pagina {page})", None, None)
+                ) if progress else None,
             )
             if _text(plan.get("state"), "plan.state").casefold() == "active"
+            and (
+                contains is None
+                or contains.casefold() in _text(plan.get("name"), "plan.name").casefold()
+            )
         )
+        total_plans: int | None = None
         if limit is not None:
-            plans = iter(self._latest_plans(list(plans), limit))
+            selected = self._latest_plans(list(plans), limit, progress)
+            total_plans = len(selected)
+            plans = iter(selected)
+            if progress and not selected:
+                progress("Nenhum plano correspondente encontrado", 0, 0)
         for plan in plans:
             plan_id = _id(plan.get("id"), "plan.id")
             name = _text(plan.get("name"), "plan.name")
@@ -190,6 +220,11 @@ class AzureDevOpsClient:
             points = self._pages(
                 f"Plans/{plan_id}/Suites/{root_id}/TestPoint",
                 {"isRecursive": "true", "includePointDetails": "true"},
+                on_page=(
+                    lambda page: progress(
+                        f"Plano {plan_id}: pontos (pagina {page})", len(reports), total_plans
+                    )
+                ) if progress else None,
             )
             counts: Counter[str] = Counter()
             seen_points: set[int] = set()
@@ -223,4 +258,6 @@ class AzureDevOpsClient:
                     other_outcomes=dict(sorted(counts.items())),
                 )
             )
+            if progress:
+                progress(f"Plano {plan_id} concluido", len(reports), total_plans)
         return reports

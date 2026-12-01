@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 
-from azure_devops_testplan_utils.cli import main, write_report
+from azure_devops_testplan_utils.cli import ProgressDisplay, main, write_report
 from azure_devops_testplan_utils.report import AzureDevOpsClient, ReportError
 
 
@@ -160,6 +160,72 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(self.client.reports(limit=5), [])
         self.assertEqual(self.opener.open.call_count, 1)
 
+    def test_contains_filters_before_selecting_five_most_recent(self) -> None:
+        plans = [
+            {**plan(plan_id), "name": f"{'GEOFENCE' if plan_id % 2 else 'Teste geofence'} {plan_id}"}
+            for plan_id in range(1, 7)
+        ]
+        plans.extend([{**plan(7), "name": "Outro"}, {**plan(8, "Inactive"), "name": "Geofence"}])
+        self.opener.open.side_effect = [
+            response({"value": plans[:4]}, "next"),
+            response({"value": plans[4:]}),
+            response({"value": [
+                {"id": plan_id, "fields": {
+                    "System.CreatedDate": f"2026-01-0{plan_id}T00:00:00Z",
+                }}
+                for plan_id in range(1, 7)
+            ]}),
+            *[response({"value": []}) for _ in range(5)],
+        ]
+        reports = self.client.reports(limit=5, contains="Geofence")
+        self.assertEqual([report.plan_id for report in reports], [6, 5, 4, 3, 2])
+        request = self.opener.open.call_args_list[2].args[0]
+        self.assertEqual(set(parse_qs(urlsplit(request.full_url).query)["ids"][0].split(",")),
+                         {str(plan_id) for plan_id in range(1, 7)})
+        self.assertEqual(self.opener.open.call_count, 8)
+
+    def test_contains_with_all_and_without_matches(self) -> None:
+        self.opener.open.side_effect = [
+            response({"value": [
+                {**plan(1), "name": "Geofence inicio"},
+                {**plan(2), "name": "Outro"},
+                {**plan(3), "name": "Teste GEOFENCE"},
+            ]}),
+            response({"value": []}),
+            response({"value": []}),
+        ]
+        self.assertEqual(
+            [report.plan_id for report in self.client.reports(contains="geofence")], [1, 3]
+        )
+        self.assertEqual(self.opener.open.call_count, 3)
+        self.opener.open.reset_mock()
+        self.opener.open.side_effect = [response({"value": [plan()]})]
+        self.assertEqual(self.client.reports(limit=3, contains="ausente"), [])
+        self.assertEqual(self.opener.open.call_count, 1)
+
+    def test_cli_no_matches_explains_filter(self) -> None:
+        self.opener.open.return_value = response({"value": [plan()]})
+        with patch.dict(os.environ, {
+            "AZURE_DEVOPS_ORGANIZATION": "org",
+            "AZURE_DEVOPS_PROJECT": "project",
+            "AZURE_DEVOPS_PAT": "test-token",
+        }, clear=True), patch("sys.argv", ["report", "--contains", "ausente"]), \
+                patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            main()
+        self.assertIn("corresponde ao filtro", stdout.getvalue())
+
+    def test_contains_rejects_empty_filter(self) -> None:
+        for value in ("", "  "):
+            with self.subTest(value=value), self.assertRaises(ReportError):
+                self.client.reports(contains=value)
+            with patch("sys.argv", ["report", "--contains", value]), \
+                    patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                with self.assertRaises(SystemExit) as caught:
+                    main()
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn("--contains", stderr.getvalue())
+        self.opener.open.assert_not_called()
+
     def test_limit_fails_when_creation_dates_cannot_be_trusted(self) -> None:
         for items in (
             [],
@@ -259,6 +325,9 @@ class ReportTests(unittest.TestCase):
     def test_cli_writes_utf8_csv(self) -> None:
         self.opener.open.side_effect = [
             response({"value": [plan()]}),
+            response({"value": [
+                {"id": 1, "fields": {"System.CreatedDate": "2026-01-01T00:00:00Z"}},
+            ]}),
             response({"value": [point(1, "notApplicable")]}),
         ]
         with tempfile.TemporaryDirectory() as directory:
@@ -276,9 +345,34 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(row["completion_percent"], "100.0")
             self.assertEqual(row["executed"], "1")
 
+    def test_cli_default_selects_three_most_recent(self) -> None:
+        self.opener.open.side_effect = [
+            response({"value": [plan(1), plan(2), plan(3), plan(4)]}),
+            response({"value": [
+                {"id": plan_id, "fields": {
+                    "System.CreatedDate": f"2026-01-0{plan_id}T00:00:00Z",
+                }}
+                for plan_id in range(1, 5)
+            ]}),
+            *[response({"value": []}) for _ in range(3)],
+        ]
+        with patch.dict(os.environ, {
+            "AZURE_DEVOPS_ORGANIZATION": "org",
+            "AZURE_DEVOPS_PROJECT": "project",
+            "AZURE_DEVOPS_PAT": "test-token",
+        }, clear=True), patch("sys.argv", ["report", "--format", "json"]), \
+                patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            main()
+        self.assertEqual([report["plan_id"] for report in json.loads(stdout.getvalue())], [4, 3, 2])
+        self.assertEqual(self.opener.open.call_count, 5)
+
     def test_cli_failure_does_not_create_partial_output(self) -> None:
         self.opener.open.side_effect = [
             response({"value": [plan(), plan(2)]}),
+            response({"value": [
+                {"id": 1, "fields": {"System.CreatedDate": "2026-01-02T00:00:00Z"}},
+                {"id": 2, "fields": {"System.CreatedDate": "2026-01-01T00:00:00Z"}},
+            ]}),
             response({"value": []}),
             URLError("unavailable"),
         ]
@@ -306,6 +400,62 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, 2)
             self.assertIn("AZURE_DEVOPS_PAT", stderr.getvalue())
         self.opener.open.assert_not_called()
+
+    def test_progress_tracks_pages_dates_and_completed_plans(self) -> None:
+        self.opener.open.side_effect = [
+            response({"value": [plan()]}, "next"),
+            response({"value": [plan(2)]}),
+            response({"value": [
+                {"id": 1, "fields": {"System.CreatedDate": "2026-01-02T00:00:00Z"}},
+                {"id": 2, "fields": {"System.CreatedDate": "2026-01-01T00:00:00Z"}},
+            ]}),
+            response({"value": []}, "next"),
+            response({"value": []}),
+            response({"value": []}),
+        ]
+        progress = MagicMock()
+        self.client.reports(limit=3, progress=progress)
+        self.assertEqual(progress.call_args_list, [
+            unittest.mock.call("Consultando planos (pagina 1)", None, None),
+            unittest.mock.call("Consultando planos (pagina 2)", None, None),
+            unittest.mock.call("Consultando datas dos planos", 0, 2),
+            unittest.mock.call("Consultando datas dos planos", 2, 2),
+            unittest.mock.call("Plano 1: pontos (pagina 1)", 0, 2),
+            unittest.mock.call("Plano 1: pontos (pagina 2)", 0, 2),
+            unittest.mock.call("Plano 1 concluido", 1, 2),
+            unittest.mock.call("Plano 2: pontos (pagina 1)", 1, 2),
+            unittest.mock.call("Plano 2 concluido", 2, 2),
+        ])
+
+    def test_progress_display_handles_empty_selection(self) -> None:
+        stream = io.StringIO()
+        display = ProgressDisplay(stream)
+        display.update("Consultando planos", None, None)
+        display.update("Nenhum plano ativo encontrado", 0, 0)
+        display.finish()
+        self.assertIn("[####################] 0/0 Nenhum plano", stream.getvalue())
+        self.assertTrue(stream.getvalue().endswith("\n"))
+
+    def test_cli_progress_goes_to_terminal_stderr_not_json(self) -> None:
+        self.opener.open.side_effect = [
+            response({"value": [plan()]}),
+            response({"value": [
+                {"id": 1, "fields": {"System.CreatedDate": "2026-01-01T00:00:00Z"}},
+            ]}),
+            response({"value": []}),
+        ]
+        stderr = io.StringIO()
+        with patch.object(stderr, "isatty", return_value=True), patch("sys.stderr", stderr), \
+                patch("sys.stdout", new_callable=io.StringIO) as stdout, \
+                patch.dict(os.environ, {
+                    "AZURE_DEVOPS_ORGANIZATION": "org",
+                    "AZURE_DEVOPS_PROJECT": "project",
+                    "AZURE_DEVOPS_PAT": "test-token",
+                }, clear=True), patch("sys.argv", ["report", "--format", "json"]):
+            main()
+        self.assertEqual(json.loads(stdout.getvalue())[0]["plan_id"], 1)
+        self.assertIn("[####################] 1/1", stderr.getvalue())
+        self.assertTrue(stderr.getvalue().endswith("\n"))
 
     def test_cli_rejects_nonpositive_or_noninteger_limits(self) -> None:
         for value in ("0", "-1", "five", "1.5"):
@@ -380,7 +530,29 @@ class DotenvTests(unittest.TestCase):
         self.write_env()
         with patch("sys.argv", ["report", "--limit", "5", "--format", "json"]):
             main()
-        self.client.return_value.reports.assert_called_once_with(limit=5)
+        self.client.return_value.reports.assert_called_once_with(
+            limit=5, contains=None, progress=None
+        )
+
+    def test_cli_defaults_to_three_and_all_removes_limit(self) -> None:
+        self.write_env()
+        for arguments, limit in (([], 3), (["--limit"], 3), (["--all"], None)):
+            with self.subTest(arguments=arguments), patch("sys.argv", ["report", *arguments]):
+                self.client.return_value.reports.reset_mock()
+                main()
+                self.client.return_value.reports.assert_called_once_with(
+                    limit=limit, contains=None, progress=None
+                )
+
+    def test_cli_forwards_contains_with_limit(self) -> None:
+        self.write_env()
+        with patch("sys.argv", [
+            "report", "--contains", "Geofence", "--limit", "5", "--format", "json",
+        ]):
+            main()
+        self.client.return_value.reports.assert_called_once_with(
+            limit=5, contains="Geofence", progress=None
+        )
 
 
 if __name__ == "__main__":
