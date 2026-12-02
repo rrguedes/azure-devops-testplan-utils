@@ -4,6 +4,8 @@ Relatorio dos planos de testes com estado **Active** de uma organizacao e um
 projeto do Azure DevOps Services, usando a API REST 7.1. Requer Python 3.11+
 e usa `python-dotenv` para carregar a configuracao local.
 
+!image.png
+
 ## Configuracao e uso
 
 Crie um Personal Access Token (PAT) com escopo **Test Management (Read)**
