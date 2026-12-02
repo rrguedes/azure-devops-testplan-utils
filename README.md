@@ -60,7 +60,7 @@ dev --format json
 dev --format csv --output .\planos.csv
 dev --format json --output .\planos.json
 dev --limit 5
-dev --contains Geofence --limit 5
+dev --contains palavra-chave --limit 5
 dev --limit 5 --format csv --output .\planos.csv
 dev --all
 ```
